@@ -69,7 +69,8 @@ struct App {
     video_speed: String,
     archive_level: u32,
     logo: Option<egui::TextureHandle>,
-    logo_checked: bool,
+    background: Option<egui::TextureHandle>,
+    assets_checked: bool,
     running: bool,
     child: Option<Child>,
     receiver: Option<Receiver<String>>,
@@ -96,7 +97,8 @@ impl Default for App {
             video_speed: "slow".into(),
             archive_level: 9,
             logo: None,
-            logo_checked: false,
+            background: None,
+            assets_checked: false,
             running: false,
             child: None,
             receiver: None,
@@ -268,8 +270,8 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
-        if !self.logo_checked {
-            self.logo_checked = true;
+        if !self.assets_checked {
+            self.assets_checked = true;
             if let Ok(image) =
                 ::image::load_from_memory(include_bytes!("../../assets/foxycompressor.png"))
             {
@@ -283,8 +285,21 @@ impl eframe::App for App {
                     egui::TextureOptions::LINEAR,
                 ));
             }
+            if let Ok(image) =
+                ::image::load_from_memory(include_bytes!("../../assets/background.png"))
+            {
+                let image = image.to_rgba8();
+                self.background = Some(ctx.load_texture(
+                    "foxy-background",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width() as usize, image.height() as usize],
+                        image.as_raw(),
+                    ),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
         }
-        paint_background(ctx);
+        paint_background(ctx, self.background.as_ref());
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let width = ui.available_width().min(830.0);
             ui.allocate_ui_with_layout(Vec2::new(width, ui.available_height()), egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -465,35 +480,48 @@ fn duration_text(value: Duration) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn paint_background(ctx: &egui::Context) {
+fn paint_background(ctx: &egui::Context, background: Option<&egui::TextureHandle>) {
     let rect = ctx.screen_rect();
     let time = ctx.input(|input| input.time) as f32;
     let painter = ctx.layer_painter(egui::LayerId::background());
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(25, 31, 46));
-    let rows = (rect.height() / 72.0).ceil() as usize + 1;
-    let columns = (rect.width() / 55.0).ceil() as usize + 1;
+    if let Some(background) = background {
+        let image_size = background.size_vec2();
+        let viewport_aspect = rect.width() / rect.height().max(1.0);
+        let image_aspect = image_size.x / image_size.y.max(1.0);
+        let uv = if image_aspect > viewport_aspect {
+            let visible_width = viewport_aspect / image_aspect;
+            let left = (1.0 - visible_width) * 0.5;
+            egui::Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(left + visible_width, 1.0))
+        } else {
+            let visible_height = image_aspect / viewport_aspect;
+            let top = (1.0 - visible_height) * 0.5;
+            egui::Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(1.0, top + visible_height))
+        };
+        painter.image(background.id(), rect, uv, Color32::WHITE);
+    } else {
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(25, 31, 46));
+    }
+    painter.rect_filled(rect, 0.0, Color32::from_rgba_premultiplied(10, 16, 30, 92));
+
+    let rows = (rect.height() / 120.0).ceil() as usize + 1;
     for row in 0..rows {
-        let y = rect.top() + row as f32 * 72.0 + (time * 14.0 + row as f32 * 21.0).sin() * 8.0;
-        let points = (0..columns)
-            .map(|col| {
-                Pos2::new(
-                    rect.left() + col as f32 * 55.0,
-                    y + (col as f32 * 0.6 + time * 0.35).sin() * 13.0,
-                )
-            })
-            .collect();
+        let y = rect.top() + row as f32 * 120.0 + (time * 9.0 + row as f32 * 1.7).sin() * 10.0;
         painter.add(egui::Shape::line(
-            points,
-            Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(116, 150, 175, 24)),
+            vec![
+                Pos2::new(rect.left(), y),
+                Pos2::new(rect.center().x, y + (time * 0.25 + row as f32).sin() * 12.0),
+                Pos2::new(rect.right(), y),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(120, 160, 185, 15)),
         ));
     }
-    for index in 0..24 {
-        let x = rect.left() + ((index as f32 * 137.0 + time * 9.0) % rect.width());
-        let y = rect.top() + ((index as f32 * 71.0 + time * 15.0) % rect.height());
+    for index in 0..12 {
+        let x = rect.left() + ((index as f32 * 173.0 + time * 5.0) % rect.width().max(1.0));
+        let y = rect.top() + ((index as f32 * 97.0 + time * 7.0) % rect.height().max(1.0));
         painter.circle_filled(
             Pos2::new(x, y),
-            1.8,
-            Color32::from_rgba_premultiplied(255, 189, 125, 65),
+            1.4,
+            Color32::from_rgba_premultiplied(255, 196, 142, 38),
         );
     }
 }
