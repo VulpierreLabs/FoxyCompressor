@@ -1,160 +1,145 @@
+# FoxyCompressor 4.0
 
-# FoxyCompressor
+**A focused desktop workspace for turning folders of mixed media into smaller, organized output.**
 
-> Hello, FoxyCompressor v3.0 beta. This version is a complete rewrite in Rust,
-> focused on lower overhead, faster startup, safer file handling, and a more
-> reliable foundation for future releases. Depending on the workload and
-> hardware, it can provide up to 2x faster processing than the previous version.
-> Actual results vary by file type, compression settings, and hardware.
+FoxyCompressor processes files locally. It converts images to WebP, converts video to H.264 MP4 through FFmpeg, and places audio, documents, and other files into 7z archives. It preserves relative folder structure and never edits the source tree.
 
-<div align="center">
-    <img src="https://github.com/user-attachments/assets/453b0588-e758-46c9-854b-097e497bb30d" alt="FoxyCompressor Logo">
-</div>
+FoxyCompressor is maintained by [VulpierreLabs](https://github.com/VulpierreLabs), which builds free software and tools for the benefit of sentient beings.
 
-FoxyCompressor is a Rust application for processing folders in batches. It
-classifies files, preserves their relative folder structure, and writes
-organized compressed output without modifying the input folder.
+## Highlights
 
-I originally created the software because I had **1.8 Terabytes of data** unsorted, huge,
-and needed something to make the most of my space. If you are anything like me, you will
-benefit hugely from using FoxyCompressor.
+- **Safe by design:** source and destination must be separate; originals remain untouched.
+- **One workflow:** desktop GUI and command-line engine share the same settings and output format.
+- **Useful presets:** Quality, Balanced, and Compact profiles for images and video.
+- **Predictable output:** categorized folders for converted media, plus `.7z` archives for other file types.
+- **Flexible video support:** FFmpeg is optional; without it, videos are copied rather than discarded.
+- **Local processing:** files are not uploaded to a service.
 
-## Features
+## Download for Linux
 
-- Converts supported images to WebP, controllable via quality settings.
-- Converts supported videos to H.264 MP4 using FFmpeg controllable with quality settings.
-- Stores audio, documents, and other files in `.7z` archives.
-- Organizes output into `Images`, `Videos`, `Audio`, `Documents`, and `Other`.
-- Preserves relative paths inside category folders and archives.
-- Includes both a command-line interface and a desktop GUI.
-- Supports dry runs, overwrite control, compression settings, and video-copy mode.
-
-## Installation
-
-### Windows users
-
-1. Open the project's [Releases](../../releases) page.
-2. Download `foxycompressor.zip` from the latest release.
-3. Unpack the ZIP file into a folder.
-4. Run `foxycompressor-gui.exe`.
-
-Keep the files together after unpacking. The ZIP contains both program
-executables and the `assets` folder. FFmpeg is not bundled; install it separately
-or add `ffmpeg.exe` to `assets` to enable video conversion.
-
-### Linux
-
-You can create a portable `tar.gz` containing the GUI and CLI with the steps
-below. It is built for the current CPU architecture. Extract the archive and
-run `foxycompressor-gui`; keep both executables together. The bundle does not
-include FFmpeg: install it with your distribution's package manager to enable
-video conversion. Without FFmpeg, videos are copied unchanged.
-
-To build from source, install Rust/Cargo with [rustup.rs](https://rustup.rs/),
-plus your distribution's C compiler, `pkg-config`, and X11/Wayland development
-libraries. For example:
-
-| Distribution family | Example packages |
-| --- | --- |
-| Debian/Ubuntu | `build-essential pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev` |
-| Fedora | `gcc pkgconf-pkg-config libX11-devel libXcursor-devel libXrandr-devel libXi-devel libxkbcommon-devel wayland-devel mesa-libEGL-devel` |
-| Arch | `base-devel pkgconf libx11 libxcursor libxrandr libxi libxkbcommon wayland mesa` |
-
-Package names can differ between releases. Build and run both programs with:
+Linux x86_64 release archives are published on the [Releases page](../../releases). Extract the `.tar.gz`, keep the GUI, CLI, and `assets/` directory together, then run:
 
 ```bash
-cargo build --release --bins
+./foxycompressor-gui
+```
+
+The archive uses the host's system libraries and glibc. It is intended for modern x86_64 desktop Linux and is not an AppImage; compatibility with older distributions depends on their glibc and graphics stack. The GUI supports X11 or Wayland.
+
+### Fedora
+
+Install FFmpeg from RPM Fusion to enable video encoding:
+
+```bash
+sudo dnf install https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf install ffmpeg
+```
+
+### Other distributions
+
+Install FFmpeg with your package manager (for example, `sudo apt install ffmpeg` on Ubuntu/Debian or `sudo pacman -S ffmpeg` on Arch). If FFmpeg is not installed, video files are copied in their original format.
+
+## Windows: build from source
+
+**Prebuilt Windows releases are not provided.** Windows users can build the GUI and CLI locally:
+
+1. Install Rust using [rustup](https://rustup.rs/) and choose the **MSVC** toolchain.
+2. Install Visual Studio 2022 Build Tools (or Visual Studio) with the **Desktop development with C++** workload. This supplies the MSVC linker and Windows SDK Rust needs.
+3. Download or clone this repository, open a terminal in its folder, and build:
+
+   ```powershell
+   cargo build --release --bins
+   ```
+
+4. Run `target\release\foxycompressor-gui.exe`. Keep `foxycompressor.exe` beside the GUI executable and keep the `assets` directory beside them.
+
+### Install FFmpeg on Windows
+
+Download a Windows FFmpeg build from the links on [ffmpeg.org/download.html](https://ffmpeg.org/download.html) (the Windows builds section links to reputable distributors). Extract the archive and either:
+
+- copy `ffmpeg.exe` into `assets\` beside `foxycompressor.exe`, or
+- add FFmpeg's `bin` directory to your Windows `PATH`.
+
+Use a build that includes the `libx264` encoder for H.264 output. Verify installation in PowerShell with `ffmpeg -encoders` (or run `ffmpeg -version`).
+
+## Build on Linux
+
+Install Rust with [rustup](https://rustup.rs/) and the native GUI build dependencies for your distribution. Example Fedora packages:
+
+```bash
+sudo dnf install gcc pkgconf-pkg-config libX11-devel libXcursor-devel \
+  libXrandr-devel libXi-devel libxkbcommon-devel wayland-devel mesa-libEGL-devel
+```
+
+Then build and run:
+
+```bash
+cargo build --locked --release --bins
 ./target/release/foxycompressor-gui
 ```
 
-To make a portable archive after building:
+Create a portable archive for the current CPU architecture with:
 
 ```bash
 ./scripts/package-linux.sh
 ```
 
-The archive contains both executables and the `assets` folder, and is written to
-`dist/foxycompressor-linux-<architecture>.tar.gz`.
-Linux executables use the system C runtime and graphics stack; a bundle built
-on one Linux system is not guaranteed to run on older systems with an older
-glibc. The GUI requires a supported X11 or Wayland desktop session. This is a
-portable bundle, not a fully self-contained AppImage.
+The archive is written to `dist/foxycompressor-linux-<architecture>.tar.gz`. FFmpeg is not bundled; install it separately or place its executable in `assets/`.
 
-## GUI Usage
+## Use the GUI
 
-1. Choose the source folder. The source folder is never modified.
-2. Choose a destination folder for the processed output.
-3. Select image and video compression profiles, or open the advanced controls.
-4. Click **Start compression**.
+1. Choose a **Source folder** and a separate **Destination**. Browse buttons open your native folder picker; paths can also be pasted directly.
+2. Choose an image and video profile. **Quality** preserves more detail, **Balanced** is the recommended starting point, and **Compact** prioritizes smaller output.
+3. Open **Advanced settings** to adjust exact encoder quality, speed, optional bitrate target, archive strength, overwrite behavior, and video-copy mode.
+4. Select **Start processing**. The activity panel shows progress and logs. Canceling stops the current run; output already completed remains available.
 
-The GUI launches the CLI beside it, so `foxycompressor.exe` must remain beside
-`foxycompressor-gui.exe` on Windows and both Linux executables must remain
-together. For video conversion, `ffmpeg.exe` can be in the bundled `assets`
-folder or on `PATH` on Windows. On Linux, install `ffmpeg` through the system
-package manager or place the executable in the bundled `assets` folder.
+Output is organized into `Images/`, `Videos/`, and `.7z` files for `Audio`, `Documents`, and `Other`. Nested paths are preserved within each category.
 
-## CLI Usage
-
-Run the CLI with an input folder and a different output folder:
+## Command line
 
 ```bash
-cargo run --release -- <input-folder> <output-folder>
+foxycompressor <source-folder> <destination-folder> [OPTIONS]
 ```
 
-The input folder is left untouched. Images are converted to lossy WebP at
-quality 80 by default. Videos are converted to H.264 MP4 with FFmpeg using CRF
-28 and the `slow` preset by default. Audio, documents, and other files are
-stored in `.7z` archives using LZMA2. Already-compressed formats such as MP3
-and AAC may not become smaller.
-
-### CLI options
-
-```text
---dry-run                 Show the classification plan without writing files
---image-quality <1-100>   WebP quality (default: 80)
---video-crf <0-51>        H.264 visual quality; lower preserves more detail
---video-bitrate <value>   Video bitrate cap, for example 500k or 2M
---video-preset <value>    FFmpeg speed/efficiency preset (default: slow)
---archive-level <0-9>     7z LZMA2 strength; higher is smaller but slower
---ffmpeg <path>           Path to a specific FFmpeg executable
---copy-videos             Keep videos unchanged instead of converting them
---overwrite               Replace existing output files
-```
-
-If FFmpeg is unavailable, video files are copied unchanged and a warning is
-shown.
-
-## Building
-
-Build both binaries in release mode:
+For a preview without writing output:
 
 ```bash
-cargo build --release --bins
+foxycompressor ./input ./output --dry-run
 ```
 
-The resulting files are:
+| Option | Default | Description |
+| --- | --- | --- |
+| `--image-quality <1-100>` | `84` | WebP quality; higher preserves more detail |
+| `--video-crf <0-51>` | `24` | H.264 quality; lower preserves more detail |
+| `--video-preset <PRESET>` | `medium` | Encoding speed/efficiency: `ultrafast` through `veryslow` |
+| `--video-bitrate <VALUE>` | automatic | Optional bitrate target such as `2M`; CRF is used when omitted |
+| `--archive-level <0-9>` | `6` | 7z LZMA2 strength; higher can use more time and memory |
+| `--ffmpeg <PATH>` | auto-detect | Use a specific FFmpeg executable |
+| `--copy-videos` | off | Keep video files unchanged |
+| `--overwrite` | off | Replace files already in the destination |
+| `--dry-run` | off | Print the planned file classification without writing output |
 
-```text
-target/release/foxycompressor
-target/release/foxycompressor-gui
-```
+Quality profiles set image quality and video CRF/speed together. Advanced values override those defaults. H.264 encoding requires FFmpeg with `libx264`; if FFmpeg is missing or encoding fails, the original video is retained.
 
-## Roadmap
+## Notes
 
-FoxyCompressor is still in beta. Planned work includes improved compression
-controls, additional file formats, UI improvements, and a future companion
-organization tool.
+- Back up important data and inspect the output before deleting originals.
+- Already-compressed media and archives may not become smaller.
+- Compression results depend on source files, settings, and hardware.
 
-## Disclaimer
+## AI transparency
 
-This is beta software. Back up important files before processing them and
-verify the output before deleting any originals.
-
-## Contributing
-
-Bug reports, testing feedback, and code contributions are welcome.
+AI tools assisted with development of this release, and the new fox mark in `assets/foxy-mark.png` was generated with an image-generation tool. The implementation, source, and build/test steps are available here for inspection and modification.
 
 ## License
 
-FoxyCompressor is licensed under the AGPL-3.0 license.
+FoxyCompressor is licensed under **GNU AGPL-3.0-only**; see [`LICENSE`](LICENSE). The AGPL is strong copyleft: modified versions that are conveyed, including as a network service, must make their corresponding source available under the license.
+
+The AGPL still permits commercial use and resale. A “non-commercial” restriction would conflict with standard FOSS freedoms, so this project uses copyleft to keep improvements shareable rather than prohibiting commerce.
+
+## Development checks
+
+```bash
+cargo fmt --all -- --check
+cargo test --locked --all-targets
+cargo build --locked --release --bins
 ```

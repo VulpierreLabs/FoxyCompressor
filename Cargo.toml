@@ -1,9 +1,9 @@
 [package]
 name = "foxycompressor"
-version = "3.0.1"
+version = "4.0.0"
 edition = "2024"
 description = "Structure-preserving, type-aware file compressor"
-license = "AGPL-3.0"
+license = "AGPL-3.0-only"
 
 [dependencies]
 anyhow = "1"

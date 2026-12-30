@@ -1,58 +1,62 @@
 use eframe::egui::{self, Color32, Pos2, Stroke, Vec2};
 use rfd::FileDialog;
 use std::io::{Cursor, Read};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const INK: Color32 = Color32::from_rgb(29, 31, 40);
-const MUTED: Color32 = Color32::from_rgb(98, 102, 117);
-const ORANGE: Color32 = Color32::from_rgb(226, 91, 48);
-const PAPER: Color32 = Color32::from_rgb(250, 247, 241);
+const INK: Color32 = Color32::from_rgb(238, 242, 249);
+const MUTED: Color32 = Color32::from_rgb(158, 171, 190);
+const ORANGE: Color32 = Color32::from_rgb(245, 117, 59);
+const PANEL: Color32 = Color32::from_rgb(20, 28, 42);
+const PANEL_RAISED: Color32 = Color32::from_rgb(27, 37, 54);
+const FIELD: Color32 = Color32::from_rgb(13, 20, 32);
+const TEAL: Color32 = Color32::from_rgb(82, 199, 177);
+const BORDER: Color32 = Color32::from_rgb(47, 61, 81);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Preset {
-    Gentle,
+    Quality,
     Balanced,
-    Ultra,
+    Compact,
 }
 
 impl Preset {
     fn label(self) -> &'static str {
         match self {
-            Self::Gentle => "Gentle",
+            Self::Quality => "Quality",
             Self::Balanced => "Balanced",
-            Self::Ultra => "Ultra",
+            Self::Compact => "Compact",
         }
     }
     fn image_quality(self) -> u8 {
         match self {
-            Self::Gentle => 92,
-            Self::Balanced => 80,
-            Self::Ultra => 62,
+            Self::Quality => 92,
+            Self::Balanced => 84,
+            Self::Compact => 70,
         }
     }
     fn video_crf(self) -> u8 {
         match self {
-            Self::Gentle => 21,
-            Self::Balanced => 28,
-            Self::Ultra => 32,
-        }
-    }
-    fn video_bitrate(self) -> &'static str {
-        match self {
-            Self::Gentle => "2M",
-            Self::Balanced => "500k",
-            Self::Ultra => "300k",
+            Self::Quality => 20,
+            Self::Balanced => 24,
+            Self::Compact => 29,
         }
     }
     fn video_speed(self) -> &'static str {
         match self {
-            Self::Gentle => "medium",
-            Self::Balanced => "slow",
-            Self::Ultra => "slower",
+            Self::Quality => "slow",
+            Self::Balanced => "medium",
+            Self::Compact => "medium",
+        }
+    }
+    fn description(self) -> &'static str {
+        match self {
+            Self::Quality => "Preserve fine detail",
+            Self::Balanced => "Recommended for most files",
+            Self::Compact => "Prioritize smaller output",
         }
     }
 }
@@ -62,7 +66,6 @@ struct App {
     output: String,
     image_preset: Preset,
     video_preset: Preset,
-    advanced: bool,
     image_quality: u8,
     video_crf: u8,
     video_bitrate: String,
@@ -71,6 +74,9 @@ struct App {
     logo: Option<egui::TextureHandle>,
     background: Option<egui::TextureHandle>,
     assets_checked: bool,
+    ffmpeg_available: bool,
+    overwrite: bool,
+    copy_videos: bool,
     running: bool,
     child: Option<Child>,
     receiver: Option<Receiver<String>>,
@@ -90,15 +96,17 @@ impl Default for App {
             output: String::new(),
             image_preset: Preset::Balanced,
             video_preset: Preset::Balanced,
-            advanced: false,
             image_quality: 80,
             video_crf: 28,
-            video_bitrate: "500k".into(),
-            video_speed: "slow".into(),
-            archive_level: 9,
+            video_bitrate: String::new(),
+            video_speed: Preset::Balanced.video_speed().into(),
+            archive_level: 6,
             logo: None,
             background: None,
             assets_checked: false,
+            ffmpeg_available: false,
+            overwrite: false,
+            copy_videos: false,
             running: false,
             child: None,
             receiver: None,
@@ -106,7 +114,7 @@ impl Default for App {
             completed: 0,
             total: 0,
             video_progress: None,
-            status: "Choose folders, then select your compression profile.".into(),
+            status: "Choose a source and destination to get started.".into(),
             started: None,
             eta: None,
         }
@@ -119,28 +127,49 @@ impl App {
             self.status = "Choose an input and output folder first.".into();
             return;
         }
+        let input = Path::new(&self.input);
+        let output = Path::new(&self.output);
+        if !input.is_dir() {
+            self.status = "The source folder does not exist or cannot be opened.".into();
+            return;
+        }
+        if input
+            .canonicalize()
+            .ok()
+            .zip(resolve_path_for_validation(output))
+            .is_some_and(|(input, output)| paths_overlap(&input, &output))
+        {
+            self.status = "Source and destination must be separate folders.".into();
+            return;
+        }
         let Some(cli) = cli_path() else {
-            self.status = "Could not find foxycompressor beside the GUI executable.".into();
+            self.status = "Could not find the FoxyCompressor command-line engine.".into();
             return;
         };
         let mut command = Command::new(cli);
         command
-            .args([
-                &self.input,
-                &self.output,
-                "--image-quality",
-                &self.image_quality.to_string(),
-                "--video-crf",
-                &self.video_crf.to_string(),
-                "--video-bitrate",
-                &self.video_bitrate,
-                "--video-preset",
-                &self.video_speed,
-                "--archive-level",
-                &self.archive_level.to_string(),
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .arg(&self.input)
+            .arg(&self.output)
+            .arg("--image-quality")
+            .arg(self.image_quality.to_string())
+            .arg("--video-crf")
+            .arg(self.video_crf.to_string())
+            .arg("--video-preset")
+            .arg(&self.video_speed)
+            .arg("--archive-level")
+            .arg(self.archive_level.to_string());
+        if !self.video_bitrate.trim().is_empty() {
+            command
+                .arg("--video-bitrate")
+                .arg(self.video_bitrate.trim());
+        }
+        if self.copy_videos {
+            command.arg("--copy-videos");
+        }
+        if self.overwrite {
+            command.arg("--overwrite");
+        }
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
         match command.spawn() {
             Ok(mut child) => {
                 let (sender, receiver) = mpsc::channel();
@@ -272,12 +301,13 @@ impl eframe::App for App {
         self.poll();
         if !self.assets_checked {
             self.assets_checked = true;
+            self.ffmpeg_available = ffmpeg_available();
             if let Ok(image) =
-                ::image::load_from_memory(include_bytes!("../../assets/foxycompressor.png"))
+                ::image::load_from_memory(include_bytes!("../../assets/foxy-mark.png"))
             {
                 let image = image.to_rgba8();
                 self.logo = Some(ctx.load_texture(
-                    "foxy-logo",
+                    "foxy-mark",
                     egui::ColorImage::from_rgba_unmultiplied(
                         [image.width() as usize, image.height() as usize],
                         image.as_raw(),
@@ -299,148 +329,496 @@ impl eframe::App for App {
                 ));
             }
         }
+
         paint_background(ctx, self.background.as_ref());
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-            let width = ui.available_width().min(830.0);
-            ui.allocate_ui_with_layout(Vec2::new(width, ui.available_height()), egui::Layout::top_down(egui::Align::Center), |ui| {
-                ui.add_space(24.0);
-                ui.horizontal(|ui| { if let Some(logo) = &self.logo { ui.image((logo.id(), Vec2::new(52.0, 42.0))); } else { paint_fox(ui); } ui.vertical(|ui| { ui.label(egui::RichText::new("FOXYCOMPRESSOR").size(27.0).strong().color(Color32::WHITE)); ui.label(egui::RichText::new("STRUCTURE-SAFE COMPRESSION, FOXY STYLE").size(11.0).color(Color32::from_rgb(255, 194, 150))); }); });
-                ui.add_space(18.0);
-                egui::Frame::NONE.fill(PAPER).corner_radius(18).inner_margin(24.0).show(ui, |ui| {
-                    folder_control(ui, "Source", "Nothing here is modified", &mut self.input, "Select input folder", || FileDialog::new().pick_folder()).map(|path| self.input = path.display().to_string());
-                    ui.add_space(10.0);
-                    folder_control(ui, "Destination", "Compressed output is written here", &mut self.output, "Select output folder", || FileDialog::new().pick_folder()).map(|path| self.output = path.display().to_string());
-                    ui.add_space(22.0);
-                    ui.label(egui::RichText::new("COMPRESSION PROFILES").size(12.0).strong().color(MUTED));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        image_profile(ui, &mut self.image_preset, &mut self.image_quality);
-                        ui.add_space(12.0);
-                        video_profile(ui, &mut self.video_preset, &mut self.video_crf, &mut self.video_bitrate, &mut self.video_speed);
-                    });
-                    ui.add_space(10.0);
-                    let response = ui.button(if self.advanced { "Hide advanced controls" } else { "Advanced controls" });
-                    if response.clicked() { self.advanced = !self.advanced; }
-                    if self.advanced {
-                        ui.add_space(8.0);
-                        egui::Frame::NONE.fill(Color32::from_rgb(238, 236, 232)).corner_radius(10).inner_margin(14.0).show(ui, |ui| {
-                            ui.label(egui::RichText::new("IMAGE OUTPUT").small().strong().color(INK));
-                            ui.add(egui::Slider::new(&mut self.image_quality, 1..=100).text("WebP visual quality"));
-                            ui.label(egui::RichText::new("VIDEO OUTPUT").small().strong().color(INK));
-                            ui.add(egui::Slider::new(&mut self.video_crf, 0..=51).text("CRF (lower keeps more detail)"));
-                            ui.horizontal(|ui| { ui.label("Bitrate cap"); ui.text_edit_singleline(&mut self.video_bitrate); ui.label("Encoder speed"); egui::ComboBox::from_id_salt("speed").selected_text(&self.video_speed).show_ui(ui, |ui| for speed in ["veryfast", "fast", "medium", "slow", "slower", "veryslow"] { ui.selectable_value(&mut self.video_speed, speed.into(), speed); }); });
-                            ui.label(egui::RichText::new("7Z ARCHIVE OUTPUT").small().strong().color(INK));
-                            ui.add(egui::Slider::new(&mut self.archive_level, 0..=9).text("LZMA2 compression level"));
-                            ui.label(egui::RichText::new("Higher levels trade speed and memory for smaller archives.").small().color(MUTED));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let width = ui.available_width().min(1040.0);
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                            ui.set_max_width(width);
+                            ui.add_space(24.0);
+                            header(ui, self.logo.as_ref(), self.ffmpeg_available);
+                            ui.add_space(28.0);
+                            section_heading(
+                                ui,
+                                "WORKSPACE",
+                                "Choose your folders",
+                                "Your originals stay untouched. Results are organized into a separate destination.",
+                            );
+                            ui.add_space(12.0);
+                            if ui.available_width() >= 720.0 {
+                                ui.columns(2, |columns| {
+                                    folder_card(
+                                        &mut columns[0],
+                                        "Source folder",
+                                        "Files to process · read-only",
+                                        &mut self.input,
+                                        "Select a source folder",
+                                    );
+                                    folder_card(
+                                        &mut columns[1],
+                                        "Destination",
+                                        "Organized output is written here",
+                                        &mut self.output,
+                                        "Select a destination folder",
+                                    );
+                                });
+                            } else {
+                                folder_card(
+                                    ui,
+                                    "Source folder",
+                                    "Files to process · read-only",
+                                    &mut self.input,
+                                    "Select a source folder",
+                                );
+                                ui.add_space(10.0);
+                                folder_card(
+                                    ui,
+                                    "Destination",
+                                    "Organized output is written here",
+                                    &mut self.output,
+                                    "Select a destination folder",
+                                );
+                            }
+
+                            ui.add_space(26.0);
+                            section_heading(
+                                ui,
+                                "ENCODING",
+                                "Choose a profile",
+                                "Use a preset to get started, then fine-tune any setting below.",
+                            );
+                            ui.add_space(12.0);
+                            if ui.available_width() >= 720.0 {
+                                ui.columns(2, |columns| {
+                                    image_profile(
+                                        &mut columns[0],
+                                        &mut self.image_preset,
+                                        &mut self.image_quality,
+                                    );
+                                    video_profile(
+                                        &mut columns[1],
+                                        &mut self.video_preset,
+                                        &mut self.video_crf,
+                                        &mut self.video_speed,
+                                        self.ffmpeg_available,
+                                    );
+                                });
+                            } else {
+                                image_profile(ui, &mut self.image_preset, &mut self.image_quality);
+                                ui.add_space(10.0);
+                                video_profile(
+                                    ui,
+                                    &mut self.video_preset,
+                                    &mut self.video_crf,
+                                    &mut self.video_speed,
+                                    self.ffmpeg_available,
+                                );
+                            }
+
+                            ui.add_space(12.0);
+                            egui::CollapsingHeader::new(
+                                egui::RichText::new("Advanced settings").strong().color(INK),
+                            )
+                            .id_salt("advanced-settings")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                advanced_settings(
+                                    ui,
+                                    &mut self.image_quality,
+                                    &mut self.video_crf,
+                                    &mut self.video_bitrate,
+                                    &mut self.video_speed,
+                                    &mut self.archive_level,
+                                    &mut self.overwrite,
+                                    &mut self.copy_videos,
+                                );
+                            });
+
+                            ui.add_space(20.0);
+                            run_panel(self, ui);
+                            ui.add_space(12.0);
+                            if !self.logs.is_empty() {
+                                egui::CollapsingHeader::new(
+                                    egui::RichText::new("Activity details")
+                                        .strong()
+                                        .color(MUTED),
+                                )
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    egui::Frame::NONE
+                                        .fill(FIELD)
+                                        .corner_radius(12)
+                                        .inner_margin(12.0)
+                                        .show(ui, |ui| {
+                                            egui::ScrollArea::vertical()
+                                                .max_height(150.0)
+                                                .stick_to_bottom(true)
+                                                .show(ui, |ui| {
+                                                    for line in &self.logs {
+                                                        ui.label(
+                                                            egui::RichText::new(line)
+                                                                .monospace()
+                                                                .size(11.0)
+                                                                .color(MUTED),
+                                                        );
+                                                    }
+                                                });
+                                        });
+                                });
+                            }
+                            ui.add_space(24.0);
+                            ui.label(
+                                egui::RichText::new("FOXYCOMPRESSOR  ·  VERSION 4.0")
+                                    .small()
+                                    .color(MUTED),
+                            );
+                            ui.add_space(24.0);
                         });
-                    }
-                    ui.add_space(20.0);
-                    let progress = self.progress();
-                    ui.add(egui::ProgressBar::new(progress).fill(ORANGE).text(format!("{:.0}%", progress * 100.0)).desired_height(18.0));
-                    ui.horizontal(|ui| { ui.label(egui::RichText::new(&self.status).color(INK)); if self.running { if let Some(eta) = self.eta { ui.label(egui::RichText::new(format!("ETA {}", duration_text(eta))).color(MUTED)); } } });
-                    ui.add_space(10.0);
-                    if self.running { if ui.button(egui::RichText::new("Cancel compression").color(Color32::from_rgb(160, 45, 38))).clicked() { self.cancel(); } } else if ui.add_sized([190.0, 38.0], egui::Button::new(egui::RichText::new("Start compression").strong().color(Color32::WHITE)).fill(ORANGE)).clicked() { self.start(); }
-                    egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| for line in &self.logs { ui.label(egui::RichText::new(line).small().color(MUTED)); });
-                });
+                    });
             });
-        });
         ctx.request_repaint_after(Duration::from_millis(33));
     }
 }
 
-fn image_profile(ui: &mut egui::Ui, preset: &mut Preset, quality: &mut u8) {
+fn header(ui: &mut egui::Ui, logo: Option<&egui::TextureHandle>, ffmpeg: bool) {
     egui::Frame::NONE
-        .fill(Color32::from_rgb(238, 236, 232))
-        .corner_radius(12)
-        .inner_margin(14.0)
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(18)
+        .inner_margin(16.0)
         .show(ui, |ui| {
-            ui.set_min_width(250.0);
-            ui.label(egui::RichText::new("Images").strong().color(INK));
             ui.horizontal(|ui| {
-                for option in [Preset::Gentle, Preset::Balanced, Preset::Ultra] {
-                    if ui
-                        .selectable_label(*preset == option, option.label())
-                        .clicked()
-                    {
-                        *preset = option;
-                        *quality = option.image_quality();
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(9, 14, 23))
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(14)
+                    .inner_margin(4.0)
+                    .show(ui, |ui| {
+                        if let Some(logo) = logo {
+                            ui.image((logo.id(), Vec2::splat(56.0)));
+                        } else {
+                            paint_fox(ui);
+                        }
+                    });
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("FOXYCOMPRESSOR")
+                            .size(22.0)
+                            .strong()
+                            .color(INK),
+                    );
+                    ui.label(
+                        egui::RichText::new("MEDIA WORKSPACE  ·  V4.0")
+                            .size(10.0)
+                            .strong()
+                            .color(MUTED),
+                    );
+                    ui.add_space(3.0);
+                    ui.label(
+                        egui::RichText::new("Batch processing, with your originals kept safe.")
+                            .small()
+                            .color(MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    status_badge(
+                        ui,
+                        if ffmpeg {
+                            "FFmpeg ready"
+                        } else {
+                            "FFmpeg optional"
+                        },
+                        if ffmpeg { TEAL } else { MUTED },
+                    );
+                });
+            });
+        });
+}
+
+fn section_heading(ui: &mut egui::Ui, eyebrow: &str, title: &str, note: &str) {
+    ui.vertical(|ui| {
+        ui.label(
+            egui::RichText::new(eyebrow)
+                .size(10.0)
+                .strong()
+                .color(ORANGE),
+        );
+        ui.label(egui::RichText::new(title).size(19.0).strong().color(INK));
+        ui.label(egui::RichText::new(note).small().color(MUTED));
+    });
+}
+
+fn folder_card(ui: &mut egui::Ui, title: &str, note: &str, value: &mut String, hint: &str) {
+    egui::Frame::NONE
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(16)
+        .inner_margin(16.0)
+        .show(ui, |ui| {
+            ui.set_min_width(280.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(title).strong().color(INK));
+                    ui.label(egui::RichText::new(note).small().color(MUTED));
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let field_width = (ui.available_width() - 84.0).max(110.0);
+                ui.add(
+                    egui::TextEdit::singleline(value)
+                        .hint_text(hint)
+                        .desired_width(field_width),
+                );
+                if ui.button(egui::RichText::new("Browse…").strong()).clicked() {
+                    if let Some(path) = FileDialog::new().pick_folder() {
+                        *value = path.display().to_string();
                     }
                 }
             });
+            if !value.is_empty() {
+                let valid = Path::new(value).is_dir();
+                ui.label(
+                    egui::RichText::new(if valid {
+                        "Folder is available"
+                    } else {
+                        "Folder not found"
+                    })
+                    .size(10.0)
+                    .color(if valid { TEAL } else { ORANGE }),
+                );
+            }
+        });
+}
+
+fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
+    egui::Frame::NONE
+        .fill(FIELD)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(20)
+        .inner_margin(egui::Margin::symmetric(11, 7))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(color, "●");
+                ui.label(egui::RichText::new(label).small().strong().color(INK));
+            });
+        });
+}
+
+fn advanced_settings(
+    ui: &mut egui::Ui,
+    image_quality: &mut u8,
+    video_crf: &mut u8,
+    video_bitrate: &mut String,
+    video_speed: &mut String,
+    archive_level: &mut u32,
+    overwrite: &mut bool,
+    copy_videos: &mut bool,
+) {
+    egui::Frame::NONE
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(16)
+        .inner_margin(16.0)
+        .show(ui, |ui| {
+            ui.add(egui::Slider::new(image_quality, 1..=100).text("Image quality"));
+            ui.add(egui::Slider::new(video_crf, 0..=51).text("Video quality · lower is better"));
+            ui.horizontal(|ui| {
+                ui.label("Video speed");
+                egui::ComboBox::from_id_salt("video-speed")
+                    .selected_text(video_speed.as_str())
+                    .show_ui(ui, |ui| {
+                        for speed in ["ultrafast", "veryfast", "fast", "medium", "slow", "slower"] {
+                            ui.selectable_value(video_speed, speed.into(), speed);
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Optional video bitrate target");
+                ui.add(
+                    egui::TextEdit::singleline(video_bitrate)
+                        .hint_text("Auto · e.g. 2M")
+                        .desired_width(110.0),
+                );
+            });
             ui.label(
-                egui::RichText::new(format!("WebP visual quality: {quality}"))
+                egui::RichText::new("Leave blank to let CRF choose an efficient bitrate.")
                     .small()
                     .color(MUTED),
             );
+            ui.add(egui::Slider::new(archive_level, 0..=9).text("7z archive strength"));
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(overwrite, "Replace existing output files");
+                ui.checkbox(copy_videos, "Copy videos without re-encoding");
+            });
         });
+}
+
+fn run_panel(app: &mut App, ui: &mut egui::Ui) {
+    egui::Frame::NONE
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(18)
+        .inner_margin(18.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("READY WHEN YOU ARE")
+                            .size(10.0)
+                            .strong()
+                            .color(ORANGE),
+                    );
+                    ui.label(egui::RichText::new(&app.status).strong().color(INK));
+                    if app.running && app.total > 0 {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} of {} operations",
+                                app.completed, app.total
+                            ))
+                            .small()
+                            .color(MUTED),
+                        );
+                    }
+                });
+                if app.running {
+                    if let Some(eta) = app.eta {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(format!("ETA {}", duration_text(eta)))
+                                    .color(MUTED),
+                            );
+                        });
+                    }
+                }
+            });
+            if app.running {
+                ui.add_space(12.0);
+                let progress = app.progress();
+                ui.add(
+                    egui::ProgressBar::new(progress)
+                        .fill(ORANGE)
+                        .text(format!("{:.0}%", progress * 100.0))
+                        .desired_height(16.0),
+                );
+            }
+            ui.add_space(14.0);
+            if app.running {
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 46.0],
+                        egui::Button::new(egui::RichText::new("Cancel run").strong().color(INK))
+                            .fill(PANEL_RAISED),
+                    )
+                    .clicked()
+                {
+                    app.cancel();
+                }
+            } else if ui
+                .add_sized(
+                    [ui.available_width(), 48.0],
+                    egui::Button::new(
+                        egui::RichText::new("Start processing")
+                            .size(16.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(ORANGE),
+                )
+                .clicked()
+            {
+                app.start();
+            }
+        });
+}
+
+fn image_profile(ui: &mut egui::Ui, preset: &mut Preset, quality: &mut u8) {
+    profile_card(ui, "IMAGES", "Convert supported pictures to WebP", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for option in [Preset::Quality, Preset::Balanced, Preset::Compact] {
+                if ui
+                    .selectable_label(*preset == option, option.label())
+                    .clicked()
+                {
+                    *preset = option;
+                    *quality = option.image_quality();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(preset.description())
+                .small()
+                .color(MUTED),
+        );
+        ui.label(
+            egui::RichText::new(format!("WebP quality  ·  {quality}/100"))
+                .strong()
+                .color(INK),
+        );
+    });
 }
 
 fn video_profile(
     ui: &mut egui::Ui,
     preset: &mut Preset,
     crf: &mut u8,
-    bitrate: &mut String,
     speed: &mut String,
+    ffmpeg_available: bool,
 ) {
-    egui::Frame::NONE
-        .fill(Color32::from_rgb(238, 236, 232))
-        .corner_radius(12)
-        .inner_margin(14.0)
-        .show(ui, |ui| {
-            ui.set_min_width(250.0);
-            ui.label(egui::RichText::new("Videos").strong().color(INK));
-            ui.horizontal(|ui| {
-                for option in [Preset::Gentle, Preset::Balanced, Preset::Ultra] {
-                    if ui
-                        .selectable_label(*preset == option, option.label())
-                        .clicked()
-                    {
-                        *preset = option;
-                        *crf = option.video_crf();
-                        *bitrate = option.video_bitrate().into();
-                        *speed = option.video_speed().into();
-                    }
+    profile_card(ui, "VIDEO", "Re-encode to efficient H.264 MP4", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for option in [Preset::Quality, Preset::Balanced, Preset::Compact] {
+                if ui
+                    .selectable_label(*preset == option, option.label())
+                    .clicked()
+                {
+                    *preset = option;
+                    *crf = option.video_crf();
+                    *speed = option.video_speed().into();
                 }
-            });
-            let description = match *preset {
-                Preset::Gentle => "detail-first",
-                Preset::Balanced => "balanced",
-                Preset::Ultra => "size-first",
-            };
-            ui.label(
-                egui::RichText::new(format!("CRF {crf} | {description}"))
-                    .small()
-                    .color(MUTED),
-            );
+            }
         });
-}
-
-fn folder_control(
-    ui: &mut egui::Ui,
-    title: &str,
-    note: &str,
-    value: &mut String,
-    hint: &str,
-    browse: impl FnOnce() -> Option<PathBuf>,
-) -> Option<PathBuf> {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(egui::RichText::new(title).strong().color(INK));
-            ui.label(egui::RichText::new(note).small().color(MUTED));
-        });
-    });
-    let mut picked = None;
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .hint_text(hint)
-                .desired_width(ui.available_width() - 88.0),
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(preset.description())
+                .small()
+                .color(MUTED),
         );
-        if ui.button("Browse").clicked() {
-            picked = browse();
+        ui.label(
+            egui::RichText::new(format!("CRF {crf}  ·  {} preset", speed))
+                .strong()
+                .color(INK),
+        );
+        if !ffmpeg_available {
+            ui.label(
+                egui::RichText::new("FFmpeg not detected · videos will be copied as-is")
+                    .small()
+                    .color(ORANGE),
+            );
         }
     });
-    picked
+}
+
+fn profile_card(ui: &mut egui::Ui, title: &str, note: &str, content: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::NONE
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(16)
+        .inner_margin(16.0)
+        .show(ui, |ui| {
+            ui.set_min_width(300.0);
+            ui.label(egui::RichText::new(title).size(10.0).strong().color(ORANGE));
+            ui.label(egui::RichText::new(note).strong().color(INK));
+            ui.add_space(8.0);
+            content(ui);
+        });
 }
 
 fn forward_events(mut stream: impl Read, sender: mpsc::Sender<String>) {
@@ -467,14 +845,77 @@ fn forward_events(mut stream: impl Read, sender: mpsc::Sender<String>) {
 }
 
 fn cli_path() -> Option<PathBuf> {
-    let mut path = std::env::current_exe().ok()?;
-    path.set_file_name(if cfg!(windows) {
+    let executable_name = if cfg!(windows) {
         "foxycompressor.exe"
     } else {
         "foxycompressor"
-    });
-    path.is_file().then_some(path)
+    };
+    if let Some(mut path) = std::env::current_exe().ok() {
+        path.set_file_name(executable_name);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|directory| directory.join(executable_name))
+        .find(|path| path.is_file())
 }
+
+fn ffmpeg_available() -> bool {
+    let executable_name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let local_assets = std::env::current_exe()
+        .ok()
+        .and_then(|executable| executable.parent().map(|parent| parent.join("assets")));
+    let project_assets = std::env::current_dir().ok().map(|path| path.join("assets"));
+    [local_assets, project_assets]
+        .into_iter()
+        .flatten()
+        .map(|directory| directory.join(executable_name))
+        .chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .map(|directory| directory.join(executable_name)),
+        )
+        .any(|path| path.is_file())
+}
+
+fn resolve_path_for_validation(path: &Path) -> Option<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+
+    let mut unresolved = Vec::new();
+    let mut existing = normalized.as_path();
+    while !existing.exists() {
+        unresolved.push(existing.file_name()?.to_os_string());
+        existing = existing.parent()?;
+    }
+    let mut resolved = existing.canonicalize().ok()?;
+    for component in unresolved.iter().rev() {
+        resolved.push(component);
+    }
+    Some(resolved)
+}
+
+fn paths_overlap(first: &Path, second: &Path) -> bool {
+    first.starts_with(second) || second.starts_with(first)
+}
+
 fn duration_text(value: Duration) -> String {
     let seconds = value.as_secs();
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
@@ -556,13 +997,39 @@ fn main() -> eframe::Result<()> {
         "FoxyCompressor",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([900.0, 780.0])
-                .with_min_inner_size([640.0, 620.0])
+                .with_inner_size([1060.0, 900.0])
+                .with_min_inner_size([540.0, 620.0])
                 .with_icon(icon),
             ..Default::default()
         },
-        Box::new(|_| Ok(Box::new(App::default()))),
+        Box::new(|creation| {
+            configure_theme(&creation.egui_ctx);
+            Ok(Box::new(App::default()))
+        }),
     )
+}
+
+fn configure_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.window_fill = PANEL;
+    visuals.panel_fill = Color32::TRANSPARENT;
+    visuals.faint_bg_color = PANEL_RAISED;
+    visuals.extreme_bg_color = FIELD;
+    visuals.selection.bg_fill = ORANGE;
+    visuals.widgets.noninteractive.bg_fill = PANEL;
+    visuals.widgets.inactive.bg_fill = PANEL_RAISED;
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(42, 55, 76);
+    visuals.widgets.active.bg_fill = ORANGE;
+    visuals.widgets.noninteractive.fg_stroke.color = INK;
+    visuals.widgets.inactive.fg_stroke.color = INK;
+    visuals.widgets.hovered.fg_stroke.color = Color32::WHITE;
+    visuals.widgets.active.fg_stroke.color = Color32::WHITE;
+    ctx.set_visuals(visuals);
+    ctx.style_mut(|style| {
+        style.spacing.item_spacing = Vec2::new(10.0, 10.0);
+        style.spacing.button_padding = Vec2::new(12.0, 8.0);
+        style.visuals.clip_rect_margin = 8.0;
+    });
 }
 
 fn window_icon() -> egui::IconData {

@@ -1,4 +1,4 @@
-name: Build release
+name: Linux release
 
 on:
   push:
@@ -38,37 +38,10 @@ jobs:
           path: dist/foxycompressor-linux-x86_64.tar.gz
           if-no-files-found: error
 
-  windows:
-    name: Windows x86_64
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build
-        run: cargo build --locked --release --bins
-      - name: Package
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $name = "foxycompressor-windows-x86_64"
-          $dist = Join-Path $PWD "dist"
-          $bundle = Join-Path $dist $name
-          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
-          Copy-Item "target/release/foxycompressor.exe" $bundle
-          Copy-Item "target/release/foxycompressor-gui.exe" $bundle
-          Copy-Item "assets" $bundle -Recurse
-          Copy-Item "README.md", "LICENSE" $bundle
-          Compress-Archive -Path $bundle -DestinationPath (Join-Path $dist "$name.zip") -Force
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-x86_64
-          path: dist/foxycompressor-windows-x86_64.zip
-          if-no-files-found: error
-
   publish:
-    name: Publish GitHub release
+    name: Publish Linux package
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: linux
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use walkdir::WalkDir;
 
@@ -19,19 +19,19 @@ struct Args {
     /// Folder in which the organized result is created.
     output: PathBuf,
     /// Image quality from 1 to 100 when writing WebP.
-    #[arg(long, default_value_t = 80, value_parser = clap::value_parser!(u8).range(1..=100))]
+    #[arg(long, default_value_t = 84, value_parser = clap::value_parser!(u8).range(1..=100))]
     image_quality: u8,
     /// H.264 Constant Rate Factor. Lower values preserve more detail.
-    #[arg(long, default_value_t = 28, value_parser = clap::value_parser!(u8).range(0..=51))]
+    #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u8).range(0..=51))]
     video_crf: u8,
-    /// Optional video bitrate cap, such as 500k or 2M.
-    #[arg(long, default_value = "500k")]
-    video_bitrate: String,
+    /// Optional video bitrate target, such as 2M. When omitted, CRF controls quality.
+    #[arg(long, value_name = "VALUE")]
+    video_bitrate: Option<String>,
     /// FFmpeg encoder speed preset.
-    #[arg(long, default_value = "slow", value_parser = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"])]
+    #[arg(long, default_value = "medium", value_parser = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"])]
     video_preset: String,
     /// 7z LZMA2 compression level. Higher uses more CPU and memory.
-    #[arg(long, default_value_t = 9, value_parser = clap::value_parser!(u32).range(0..=9))]
+    #[arg(long, default_value_t = 6, value_parser = clap::value_parser!(u32).range(0..=9))]
     archive_level: u32,
     /// FFmpeg executable used for videos. Defaults to assets/ffmpeg.exe or PATH.
     #[arg(long)]
@@ -83,9 +83,12 @@ fn main() -> Result<()> {
     if !input.is_dir() {
         anyhow::bail!("input is not a folder: {}", input.display());
     }
-    let output = fs::canonicalize(&args.output).unwrap_or(args.output.clone());
+    let output = resolve_path(&args.output).context("could not resolve output folder")?;
     if input == output {
         anyhow::bail!("input and output folders must be different");
+    }
+    if paths_overlap(&input, &output) {
+        anyhow::bail!("input and output folders cannot contain one another");
     }
 
     let mut files: HashMap<Category, Vec<(PathBuf, PathBuf)>> = HashMap::new();
@@ -223,6 +226,44 @@ fn category_for(path: &Path) -> Category {
     }
 }
 
+fn resolve_path(path: &Path) -> Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+
+    let mut unresolved = Vec::new();
+    let mut existing = normalized.as_path();
+    while !existing.exists() {
+        let component = existing
+            .file_name()
+            .context("path has no existing parent")?;
+        unresolved.push(component.to_os_string());
+        existing = existing.parent().context("path has no existing parent")?;
+    }
+
+    let mut resolved = fs::canonicalize(existing)?;
+    for component in unresolved.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
+}
+
+fn paths_overlap(first: &Path, second: &Path) -> bool {
+    first.starts_with(second) || second.starts_with(first)
+}
+
 fn destination(
     output: &Path,
     category: Category,
@@ -275,7 +316,8 @@ fn process_media(
     } else if !args.copy_videos {
         let ffmpeg = find_ffmpeg(args);
         let converted = if let Some(ffmpeg) = ffmpeg {
-            match Command::new(&ffmpeg)
+            let mut command = Command::new(&ffmpeg);
+            command
                 .args([
                     "-y",
                     "-hide_banner",
@@ -286,19 +328,22 @@ fn process_media(
                     "-i",
                 ])
                 .arg(source)
+                .args(["-c:v", "libx264"]);
+            if let Some(bitrate) = &args.video_bitrate {
+                command.arg("-b:v").arg(bitrate);
+            }
+            match command
+                .arg("-crf")
+                .arg(args.video_crf.to_string())
+                .arg("-preset")
+                .arg(&args.video_preset)
                 .args([
-                    "-c:v",
-                    "libx264",
-                    "-b:v",
-                    &args.video_bitrate,
-                    "-crf",
-                    &args.video_crf.to_string(),
-                    "-preset",
-                    &args.video_preset,
                     "-movflags",
                     "+faststart",
                     "-vf",
-                    "scale=iw:-1",
+                    "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                    "-pix_fmt",
+                    "yuv420p",
                     "-map_metadata",
                     "0",
                 ])
@@ -523,6 +568,22 @@ mod tests {
             Some("webp"),
         );
         assert_eq!(result, PathBuf::from("out/Images/nested/photo.webp"));
+    }
+
+    #[test]
+    fn source_and_destination_cannot_contain_each_other() {
+        assert!(paths_overlap(
+            Path::new("source"),
+            Path::new("source/output")
+        ));
+        assert!(paths_overlap(
+            Path::new("archive/input"),
+            Path::new("archive")
+        ));
+        assert!(!paths_overlap(
+            Path::new("source"),
+            Path::new("destination")
+        ));
     }
 
     #[test]
